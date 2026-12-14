@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -87,10 +88,10 @@ namespace UniCli.Server.Editor.Handlers
                 : ImportAssetOptions.Default;
 
             var count = request.paths.Length;
-            var results = new AssetImportResult[count];
+            var preResults = new AssetImportResult[count];
             var normalizedPaths = new string[count];
             var isFolderFlags = new bool[count];
-            var queuedIndices = new List<int>(count);
+            var queuedFlags = new bool[count];
             var loggedErrors = new List<string>();
 
             void OnLogMessage(string condition, string stackTrace, LogType type)
@@ -112,7 +113,7 @@ namespace UniCli.Server.Editor.Handlers
                         var rawPath = request.paths[i];
                         if (string.IsNullOrWhiteSpace(rawPath))
                         {
-                            results[i] = new AssetImportResult
+                            preResults[i] = new AssetImportResult
                             {
                                 path = rawPath ?? "",
                                 success = false,
@@ -126,7 +127,7 @@ namespace UniCli.Server.Editor.Handlers
 
                         if (!TryValidateAssetPath(normalized, out var isFolder, out var validationError))
                         {
-                            results[i] = new AssetImportResult
+                            preResults[i] = new AssetImportResult
                             {
                                 path = rawPath,
                                 success = false,
@@ -140,11 +141,11 @@ namespace UniCli.Server.Editor.Handlers
                         try
                         {
                             AssetDatabase.ImportAsset(normalized, batchOptions);
-                            queuedIndices.Add(i);
+                            queuedFlags[i] = true;
                         }
                         catch (Exception ex)
                         {
-                            results[i] = new AssetImportResult
+                            preResults[i] = new AssetImportResult
                             {
                                 path = rawPath,
                                 success = false,
@@ -163,47 +164,145 @@ namespace UniCli.Server.Editor.Handlers
                 Application.logMessageReceived -= OnLogMessage;
             }
 
-            var importedPaths = new List<string>(queuedIndices.Count);
+            var response = ResolveBatchResults(
+                request.paths,
+                normalizedPaths,
+                isFolderFlags,
+                queuedFlags,
+                preResults,
+                loggedErrors,
+                VerifyAssetInDatabase);
+
+            if (response.failedCount > 0)
+            {
+                throw new CommandFailedException(
+                    $"Batch import completed with {response.failedCount} failure(s) ({response.importedCount} succeeded)",
+                    response);
+            }
+
+            return response;
+        }
+
+        internal static AssetImportResponse ResolveBatchResults(
+            string[] rawPaths,
+            string[] normalizedPaths,
+            bool[] isFolderFlags,
+            bool[] queuedFlags,
+            AssetImportResult[] preResults,
+            IReadOnlyList<string> loggedErrors,
+            Func<string, bool, string> verifyAssetFn)
+        {
+            var count = rawPaths.Length;
+            var results = new AssetImportResult[count];
+            var attributedLogIndices = new HashSet<int>();
+
+            for (var i = 0; i < count; i++)
+            {
+                if (preResults[i] != null)
+                {
+                    results[i] = preResults[i];
+                    continue;
+                }
+
+                if (!queuedFlags[i])
+                {
+                    results[i] = new AssetImportResult
+                    {
+                        path = rawPaths[i] ?? "",
+                        success = false,
+                        error = "Asset was not queued for import"
+                    };
+                    continue;
+                }
+
+                var rawPath = rawPaths[i];
+                var normalized = normalizedPaths[i];
+                string matchedLogError = null;
+
+                for (var e = 0; e < loggedErrors.Count; e++)
+                {
+                    if (LogMentionsAssetPath(loggedErrors[e], normalized))
+                    {
+                        attributedLogIndices.Add(e);
+                        matchedLogError ??= loggedErrors[e];
+                    }
+                }
+
+                if (matchedLogError != null)
+                {
+                    results[i] = new AssetImportResult
+                    {
+                        path = rawPath,
+                        success = false,
+                        error = matchedLogError
+                    };
+                    continue;
+                }
+
+                var dbError = verifyAssetFn(normalized, isFolderFlags[i]);
+                if (!string.IsNullOrEmpty(dbError))
+                {
+                    results[i] = new AssetImportResult
+                    {
+                        path = rawPath,
+                        success = false,
+                        error = dbError
+                    };
+                    continue;
+                }
+
+                results[i] = new AssetImportResult
+                {
+                    path = rawPath,
+                    success = true,
+                    error = ""
+                };
+            }
+
+            string unattributedError = null;
+            for (var e = 0; e < loggedErrors.Count; e++)
+            {
+                if (!attributedLogIndices.Contains(e) && !string.IsNullOrEmpty(loggedErrors[e]))
+                {
+                    unattributedError = loggedErrors[e];
+                    break;
+                }
+            }
+
+            if (unattributedError != null)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    if (queuedFlags[i] && results[i].success)
+                    {
+                        results[i] = new AssetImportResult
+                        {
+                            path = results[i].path,
+                            success = false,
+                            error = $"Unattributed import error during batch: {unattributedError}"
+                        };
+                    }
+                }
+            }
+
+            var importedPaths = new List<string>(count);
             var importedCount = 0;
             var failedCount = 0;
 
             for (var i = 0; i < count; i++)
             {
-                if (results[i] != null)
+                if (results[i].success)
                 {
-                    if (!results[i].success)
-                        failedCount++;
-                    continue;
-                }
-
-                var rawPath = request.paths[i];
-                var normalized = normalizedPaths[i];
-                var verified = VerifyImportedAsset(normalized, isFolderFlags[i], queuedIndices.Count, loggedErrors, out var verifyError);
-
-                if (verified)
-                {
-                    importedPaths.Add(rawPath);
+                    importedPaths.Add(results[i].path);
                     importedCount++;
-                    results[i] = new AssetImportResult
-                    {
-                        path = rawPath,
-                        success = true,
-                        error = ""
-                    };
                 }
                 else
                 {
                     failedCount++;
-                    results[i] = new AssetImportResult
-                    {
-                        path = rawPath,
-                        success = false,
-                        error = verifyError
-                    };
                 }
             }
 
-            var response = new AssetImportResponse
+            return new AssetImportResponse
             {
                 path = "",
                 paths = importedPaths.ToArray(),
@@ -212,23 +311,66 @@ namespace UniCli.Server.Editor.Handlers
                 results = results,
                 refreshed = importedCount > 0
             };
+        }
 
-            if (failedCount > 0)
+        internal static bool LogMentionsAssetPath(string logMessage, string normalizedPath)
+        {
+            if (string.IsNullOrEmpty(logMessage) || string.IsNullOrEmpty(normalizedPath))
+                return false;
+
+            var normalizedLog = logMessage.Replace('\\', '/');
+            var searchFrom = 0;
+
+            while (searchFrom <= normalizedLog.Length - normalizedPath.Length)
             {
-                throw new CommandFailedException(
-                    $"Batch import completed with {failedCount} failure(s) ({importedCount} succeeded)",
-                    response);
+                var idx = normalizedLog.IndexOf(normalizedPath, searchFrom, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0)
+                    return false;
+
+                var leadingOk = idx == 0 || !IsAssetPathChar(normalizedLog[idx - 1]);
+                var end = idx + normalizedPath.Length;
+                var trailingOk = end == normalizedLog.Length || !IsAssetPathChar(normalizedLog[end]);
+
+                if (leadingOk && trailingOk)
+                    return true;
+
+                searchFrom = idx + 1;
             }
 
-            return response;
+            return false;
         }
+
+        private static bool IsAssetPathChar(char c)
+            => char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == '/' || c == '\\';
 
         internal static bool TryValidateAssetPath(string normalizedPath, out bool isFolder, out string error)
         {
             isFolder = false;
 
+            if (string.IsNullOrWhiteSpace(normalizedPath))
+            {
+                error = "Path is empty";
+                return false;
+            }
+
+            var segments = normalizedPath.Split('/');
+            foreach (var segment in segments)
+            {
+                if (segment == "." || segment == "..")
+                {
+                    error = $"Path traversal segment is not allowed: {normalizedPath}";
+                    return false;
+                }
+            }
+
             if (normalizedPath == "Assets" || normalizedPath.StartsWith("Assets/", StringComparison.Ordinal))
             {
+                if (!IsPathWithinRoot(normalizedPath, "Assets"))
+                {
+                    error = $"Path escapes Assets root: {normalizedPath}";
+                    return false;
+                }
+
                 if (Directory.Exists(normalizedPath))
                 {
                     isFolder = true;
@@ -248,6 +390,12 @@ namespace UniCli.Server.Editor.Handlers
 
             if (normalizedPath == "Packages" || normalizedPath.StartsWith("Packages/", StringComparison.Ordinal))
             {
+                if (!IsPathWithinRoot(normalizedPath, "Packages"))
+                {
+                    error = $"Path escapes Packages root: {normalizedPath}";
+                    return false;
+                }
+
                 if (Directory.Exists(normalizedPath))
                 {
                     isFolder = true;
@@ -275,6 +423,12 @@ namespace UniCli.Server.Editor.Handlers
                     if (parts.Length == 3)
                     {
                         var physicalPath = Path.Combine(packageInfo.resolvedPath, parts[2]);
+                        if (!IsPathWithinRoot(physicalPath, packageInfo.resolvedPath))
+                        {
+                            error = $"Path escapes package root: {normalizedPath}";
+                            return false;
+                        }
+
                         if (Directory.Exists(physicalPath))
                         {
                             isFolder = true;
@@ -298,55 +452,31 @@ namespace UniCli.Server.Editor.Handlers
             return false;
         }
 
-        private static bool VerifyImportedAsset(
-            string normalizedPath,
-            bool isFolder,
-            int queuedCount,
-            List<string> loggedErrors,
-            out string error)
+        private static bool IsPathWithinRoot(string candidatePath, string rootPath)
         {
-            foreach (var logError in loggedErrors)
-            {
-                if (!string.IsNullOrEmpty(logError) && logError.IndexOf(normalizedPath, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    error = logError;
-                    return false;
-                }
-            }
+            var fullRoot = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var fullCandidate = Path.GetFullPath(candidatePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return fullCandidate.Equals(fullRoot, StringComparison.Ordinal)
+                || fullCandidate.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        }
 
-            if (queuedCount == 1 && loggedErrors.Count > 0)
-            {
-                error = loggedErrors[0];
-                return false;
-            }
-
+        private static string VerifyAssetInDatabase(string normalizedPath, bool isFolder)
+        {
             var guid = AssetDatabase.AssetPathToGUID(normalizedPath);
             if (string.IsNullOrEmpty(guid))
-            {
-                error = $"Asset not registered in AssetDatabase after import: {normalizedPath}";
-                return false;
-            }
+                return $"Asset not registered in AssetDatabase after import: {normalizedPath}";
 
             if (isFolder)
             {
                 if (!AssetDatabase.IsValidFolder(normalizedPath))
-                {
-                    error = $"Folder not valid in AssetDatabase after import: {normalizedPath}";
-                    return false;
-                }
-
-                error = "";
-                return true;
+                    return $"Folder not valid in AssetDatabase after import: {normalizedPath}";
+                return "";
             }
 
             if (AssetImporter.GetAtPath(normalizedPath) == null)
-            {
-                error = $"AssetImporter not found after import: {normalizedPath}";
-                return false;
-            }
+                return $"AssetImporter not found after import: {normalizedPath}";
 
-            error = "";
-            return true;
+            return "";
         }
 
         internal static bool HasTopLevelJsonKey(string json, string targetKey)
@@ -363,29 +493,7 @@ namespace UniCli.Server.Editor.Handlers
                 var c = json[i];
                 if (c == '"')
                 {
-                    var start = i + 1;
-                    i++;
-                    var escaped = false;
-                    while (i < len)
-                    {
-                        var ch = json[i];
-                        if (escaped)
-                        {
-                            escaped = false;
-                        }
-                        else if (ch == '\\')
-                        {
-                            escaped = true;
-                        }
-                        else if (ch == '"')
-                        {
-                            break;
-                        }
-                        i++;
-                    }
-
-                    var end = i;
-                    i++; // skip closing quote
+                    var decoded = ReadJsonString(json, ref i);
 
                     if (depth == 1)
                     {
@@ -393,8 +501,7 @@ namespace UniCli.Server.Editor.Handlers
                         while (j < len && char.IsWhiteSpace(json[j])) j++;
                         if (j < len && json[j] == ':')
                         {
-                            var key = json.Substring(start, end - start);
-                            if (string.Equals(key, targetKey, StringComparison.Ordinal))
+                            if (string.Equals(decoded, targetKey, StringComparison.Ordinal))
                                 return true;
                         }
                     }
@@ -408,6 +515,74 @@ namespace UniCli.Server.Editor.Handlers
             }
 
             return false;
+        }
+
+        private static string ReadJsonString(string json, ref int index)
+        {
+            var sb = new StringBuilder();
+            var len = json.Length;
+            index++; // skip opening quote
+
+            while (index < len)
+            {
+                var ch = json[index++];
+                if (ch == '"')
+                    return sb.ToString();
+
+                if (ch != '\\')
+                {
+                    sb.Append(ch);
+                    continue;
+                }
+
+                if (index >= len)
+                    break;
+
+                var esc = json[index++];
+                switch (esc)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (index + 4 <= len && TryParseHex4(json, index, out var codeUnit))
+                        {
+                            sb.Append((char)codeUnit);
+                            index += 4;
+                        }
+                        else
+                        {
+                            sb.Append("\\u");
+                        }
+                        break;
+                    default:
+                        sb.Append(esc);
+                        break;
+                }
+            }
+
+            return sb.ToString();
+        }
+
+        private static bool TryParseHex4(string s, int offset, out int value)
+        {
+            value = 0;
+            for (var i = 0; i < 4; i++)
+            {
+                var c = s[offset + i];
+                int digit;
+                if (c >= '0' && c <= '9') digit = c - '0';
+                else if (c >= 'a' && c <= 'f') digit = 10 + (c - 'a');
+                else if (c >= 'A' && c <= 'F') digit = 10 + (c - 'A');
+                else return false;
+                value = (value << 4) | digit;
+            }
+            return true;
         }
     }
 

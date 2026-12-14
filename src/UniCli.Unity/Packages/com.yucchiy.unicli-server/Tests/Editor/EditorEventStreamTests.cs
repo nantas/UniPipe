@@ -1,6 +1,8 @@
+using System;
 using System.Linq;
 using NUnit.Framework;
 using UniCli.Server.Editor;
+using UniCli.Server.Editor.Handlers;
 
 namespace UniCli.Server.Editor.Tests
 {
@@ -281,49 +283,101 @@ namespace UniCli.Server.Editor.Tests
         [Test]
         public void AssetImportHandler_HasTopLevelJsonKey_DistinguishesExplicitPathsFromPathValues()
         {
-            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("", "paths"), Is.False);
-            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{}", "paths"), Is.False);
-            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{\"path\":\"Assets/paths/foo.cs\"}", "paths"), Is.False);
-            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{\"paths\":[]}", "paths"), Is.True);
-            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{\"paths\" : [\"Assets/A.cs\"]}", "paths"), Is.True);
+            Assert.That(AssetImportHandler.HasTopLevelJsonKey("", "paths"), Is.False);
+            Assert.That(AssetImportHandler.HasTopLevelJsonKey("{}", "paths"), Is.False);
+            Assert.That(AssetImportHandler.HasTopLevelJsonKey("{\"path\":\"Assets/paths/foo.cs\"}", "paths"), Is.False);
+            Assert.That(AssetImportHandler.HasTopLevelJsonKey("{\"\\u0070ath\":\"Assets/paths/foo.cs\"}", "paths"), Is.False);
+            Assert.That(AssetImportHandler.HasTopLevelJsonKey("{\"paths\":[]}", "paths"), Is.True);
+            Assert.That(AssetImportHandler.HasTopLevelJsonKey("{\"\\u0070aths\":[]}", "paths"), Is.True);
+            Assert.That(AssetImportHandler.HasTopLevelJsonKey("{\"paths\" : [\"Assets/A.cs\"]}", "paths"), Is.True);
         }
 
         [Test]
         public void AssetImportHandler_RejectsExplicitEmptyPaths_AndConflictingPathAndPaths()
         {
-            var handler = new Handlers.AssetImportHandler();
+            var handler = new AssetImportHandler();
 
             var emptyEx = Assert.ThrowsAsync<CommandFailedException>(async () =>
-                await ((Handlers.ICommandHandler)handler).ExecuteAsync(
+                await ((ICommandHandler)handler).ExecuteAsync(
                     new UniCli.Protocol.CommandRequest { command = "AssetDatabase.Import", data = "{\"paths\":[]}" },
                     System.Threading.CancellationToken.None));
-            var emptyData = (Handlers.AssetImportResponse)emptyEx.ResponseData;
+            var emptyData = (AssetImportResponse)emptyEx.ResponseData;
             Assert.That(emptyData.refreshed, Is.False);
             Assert.That(emptyData.importedCount, Is.Zero);
 
+            var escapedEmptyEx = Assert.ThrowsAsync<CommandFailedException>(async () =>
+                await ((ICommandHandler)handler).ExecuteAsync(
+                    new UniCli.Protocol.CommandRequest { command = "AssetDatabase.Import", data = "{\"\\u0070aths\":[]}" },
+                    System.Threading.CancellationToken.None));
+            var escapedEmptyData = (AssetImportResponse)escapedEmptyEx.ResponseData;
+            Assert.That(escapedEmptyData.refreshed, Is.False);
+            Assert.That(escapedEmptyData.importedCount, Is.Zero);
+
             var conflictEx = Assert.ThrowsAsync<CommandFailedException>(async () =>
-                await ((Handlers.ICommandHandler)handler).ExecuteAsync(
+                await ((ICommandHandler)handler).ExecuteAsync(
                     new UniCli.Protocol.CommandRequest
                     {
                         command = "AssetDatabase.Import",
                         data = "{\"path\":\"Assets/A.cs\",\"paths\":[\"Assets/B.cs\"]}"
                     },
                     System.Threading.CancellationToken.None));
-            var conflictData = (Handlers.AssetImportResponse)conflictEx.ResponseData;
+            var conflictData = (AssetImportResponse)conflictEx.ResponseData;
             Assert.That(conflictData.refreshed, Is.False);
         }
 
         [Test]
-        public void AssetImportHandler_TryValidateAssetPath_RejectsUnsupportedRootsAndMissingPaths()
+        public void AssetImportHandler_TryValidateAssetPath_RejectsUnsupportedRootsMissingPathsAndTraversal()
         {
-            Assert.That(Handlers.AssetImportHandler.TryValidateAssetPath("ProjectSettings/TagManager.asset", out _, out var rootErr), Is.False);
+            Assert.That(AssetImportHandler.TryValidateAssetPath("ProjectSettings/TagManager.asset", out _, out var rootErr), Is.False);
             Assert.That(rootErr, Does.Contain("Unsupported asset path root"));
 
-            Assert.That(Handlers.AssetImportHandler.TryValidateAssetPath("Assets/DoesNotExist_12345.cs", out _, out var missingAssetErr), Is.False);
+            Assert.That(AssetImportHandler.TryValidateAssetPath("Assets/../ProjectSettings/TagManager.asset", out _, out var travErr1), Is.False);
+            Assert.That(travErr1, Does.Contain("traversal"));
+
+            Assert.That(AssetImportHandler.TryValidateAssetPath("Assets/./Foo.cs", out _, out var travErr2), Is.False);
+            Assert.That(travErr2, Does.Contain("traversal"));
+
+            Assert.That(AssetImportHandler.TryValidateAssetPath("Assets/DoesNotExist_12345.cs", out _, out var missingAssetErr), Is.False);
             Assert.That(missingAssetErr, Does.Contain("Asset path not found"));
 
-            Assert.That(Handlers.AssetImportHandler.TryValidateAssetPath("Packages/com.missing.pkg/Foo.cs", out _, out var missingPkgErr), Is.False);
+            Assert.That(AssetImportHandler.TryValidateAssetPath("Packages/com.missing.pkg/Foo.cs", out _, out var missingPkgErr), Is.False);
             Assert.That(missingPkgErr, Does.Contain("Package asset path not found"));
+        }
+
+        [Test]
+        public void AssetImportHandler_LogMentionsAssetPath_RespectsPathBoundaries()
+        {
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Failed to import 'Assets/Foo.asset': bad", "Assets/Foo.asset"), Is.True);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Assets/Foo.asset: error CS1001", "Assets/Foo.asset"), Is.True);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Assets/Foo.asset.backup: bad", "Assets/Foo.asset"), Is.False);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("OtherAssets/Foo.asset: bad", "Assets/Foo.asset"), Is.False);
+        }
+
+        [Test]
+        public void AssetImportHandler_ResolveBatchResults_FailsClosedOnUnattributedImporterError()
+        {
+            var rawPaths = new[] { "Assets/A.asset", "Assets/B.asset" };
+            var normalized = new[] { "Assets/A.asset", "Assets/B.asset" };
+            var isFolder = new[] { false, false };
+            var queued = new[] { true, true };
+            var preResults = new AssetImportResult[2];
+            var loggedErrors = new[] { "ScriptedImporter failed with an internal error" };
+
+            var response = AssetImportHandler.ResolveBatchResults(
+                rawPaths,
+                normalized,
+                isFolder,
+                queued,
+                preResults,
+                loggedErrors,
+                (_, __) => "");
+
+            Assert.That(response.importedCount, Is.Zero);
+            Assert.That(response.failedCount, Is.EqualTo(2));
+            Assert.That(response.refreshed, Is.False);
+            Assert.That(response.results[0].success, Is.False);
+            Assert.That(response.results[1].success, Is.False);
+            Assert.That(response.results[0].error, Does.Contain("Unattributed import error"));
         }
     }
 }

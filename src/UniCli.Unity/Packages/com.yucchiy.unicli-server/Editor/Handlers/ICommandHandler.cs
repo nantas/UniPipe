@@ -69,25 +69,32 @@ namespace UniCli.Server.Editor.Handlers
             ClientWorkingDirectory = commandRequest.cwd ?? "";
             RawRequestData = commandRequest.data ?? "";
 
-            TRequest typedRequest;
-            if (typeof(TRequest) == typeof(Unit))
+            try
             {
-                typedRequest = (TRequest)(object)Unit.Value;
-            }
-            else if (string.IsNullOrEmpty(commandRequest.data))
-            {
-                typedRequest = JsonUtility.FromJson<TRequest>("{}");
-            }
-            else
-            {
-                typedRequest = JsonUtility.FromJson<TRequest>(commandRequest.data);
-                if (typedRequest == null)
+                TRequest typedRequest;
+                if (typeof(TRequest) == typeof(Unit))
                 {
-                    throw new System.ArgumentException($"Failed to deserialize request data to {typeof(TRequest).Name}");
+                    typedRequest = (TRequest)(object)Unit.Value;
                 }
-            }
+                else if (string.IsNullOrEmpty(commandRequest.data))
+                {
+                    typedRequest = JsonUtility.FromJson<TRequest>("{}");
+                }
+                else
+                {
+                    typedRequest = JsonUtility.FromJson<TRequest>(commandRequest.data);
+                    if (typedRequest == null)
+                    {
+                        throw new System.ArgumentException($"Failed to deserialize request data to {typeof(TRequest).Name}");
+                    }
+                }
 
-            return await ExecuteAsync(typedRequest, cancellationToken);
+                return await ExecuteAsync(typedRequest, cancellationToken);
+            }
+            finally
+            {
+                RawRequestData = null;
+            }
         }
 
         protected string ResolvePath(string path)
