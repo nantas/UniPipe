@@ -60,6 +60,53 @@ public class ProtocolFramingTests
     }
 
     [Fact]
+    public async Task PipeClient_AcceptsResponseAtExactSixteenMiBLimit()
+    {
+        var pipeName = $"uc-{Guid.NewGuid().ToString("N")[..8]}";
+        var probeObj = new CommandResponse
+        {
+            success = true,
+            message = "ok",
+            data = "",
+            format = "json",
+            serverVersion = "1.8.0"
+        };
+        var overheadBytes = Encoding.UTF8.GetByteCount(
+            JsonSerializer.Serialize(probeObj, ProtocolJsonContext.Default.CommandResponse));
+        var payloadLen = ProtocolConstants.MaxMessageSize - overheadBytes;
+        var exactData = new string('a', payloadLen);
+        var responseObj = new CommandResponse
+        {
+            success = true,
+            message = "ok",
+            data = exactData,
+            format = "json",
+            serverVersion = "1.8.0"
+        };
+        var responseBytes = Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(responseObj, ProtocolJsonContext.Default.CommandResponse));
+        Assert.Equal(ProtocolConstants.MaxMessageSize, responseBytes.Length);
+
+        var serverTask = RunMockServerOnceAsync(pipeName, responseBytes);
+
+        using var client = new PipeClient(pipeName);
+        var connectResult = await client.ConnectAsync(timeoutMs: 5000);
+        Assert.True(connectResult.IsSuccess, connectResult.IsSuccess ? "" : connectResult.ErrorValue);
+
+        var sendResult = await client.SendCommandAsync(new CommandRequest
+        {
+            command = "Test.ExactLimit",
+            data = "",
+            clientVersion = VersionInfo.Version
+        }, timeoutMs: 5000);
+
+        await serverTask;
+
+        Assert.True(sendResult.IsSuccess, sendResult.IsSuccess ? "" : sendResult.ErrorValue);
+        Assert.Equal(exactData.Length, sendResult.SuccessValue.data.Length);
+    }
+
+    [Fact]
     public async Task PipeClient_RejectsResponseExceedingSixteenMiB()
     {
         var pipeName = $"uc-{Guid.NewGuid().ToString("N")[..8]}";
@@ -168,7 +215,7 @@ public class CompileAndImportArgumentTests
     {
         var fields = new[]
         {
-            new CommandFieldInfo { name = "includeWarnings", type = "bool", defaultValue = "false" }
+            new CommandFieldInfo { name = "includeWarnings", type = "bool", defaultValue = "" }
         };
 
         var emptyPairs = ArgumentParser.ParseKeyValueArgs(Array.Empty<string>());
@@ -193,8 +240,12 @@ public class CompileAndImportArgumentTests
         {
             new CommandFieldInfo { name = "path", type = "string", defaultValue = "" },
             new CommandFieldInfo { name = "paths", type = "string[]", defaultValue = "" },
-            new CommandFieldInfo { name = "forceUpdate", type = "bool", defaultValue = "false" }
+            new CommandFieldInfo { name = "forceUpdate", type = "bool", defaultValue = "" }
         };
+
+        var barePathsPairs = ArgumentParser.ParseKeyValueArgs(new[] { "--paths" });
+        var barePathsJson = ArgumentParser.BuildJsonFromKeyValues(barePathsPairs, fields);
+        Assert.Equal("{\"paths\":[]}", barePathsJson);
 
         var singlePairs = ArgumentParser.ParseKeyValueArgs(new[] { "--path", "Assets/Foo.cs" });
         var singleJson = ArgumentParser.BuildJsonFromKeyValues(singlePairs, fields);
@@ -220,25 +271,5 @@ public class CompileAndImportArgumentTests
             Assert.Equal("Assets/B.cs", paths[1].GetString());
             Assert.True(doc.RootElement.GetProperty("forceUpdate").GetBoolean());
         }
-    }
-
-    [Fact]
-    public void CompileFinishedEventData_StructuredJsonContract_IsValid()
-    {
-        const string sampleData = """
-            {"errorCount":52,"warningCount":3,"truncated":true,"failedAssemblies":["Assembly-CSharp"],"errors":[{"assembly":"Assembly-CSharp","file":"Assets/Test.cs","line":12,"column":5,"message":"CS1002: ; expected"}]}
-            """;
-
-        using var doc = JsonDocument.Parse(sampleData);
-        var root = doc.RootElement;
-        Assert.Equal(52, root.GetProperty("errorCount").GetInt32());
-        Assert.Equal(3, root.GetProperty("warningCount").GetInt32());
-        Assert.True(root.GetProperty("truncated").GetBoolean());
-        Assert.Equal("Assembly-CSharp", root.GetProperty("failedAssemblies")[0].GetString());
-        var firstError = root.GetProperty("errors")[0];
-        Assert.Equal("Assets/Test.cs", firstError.GetProperty("file").GetString());
-        Assert.Equal(12, firstError.GetProperty("line").GetInt32());
-        Assert.Equal(5, firstError.GetProperty("column").GetInt32());
-        Assert.Equal("CS1002: ; expected", firstError.GetProperty("message").GetString());
     }
 }

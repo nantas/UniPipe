@@ -31,6 +31,7 @@ namespace UniCli.Server.Editor.Handlers
         public abstract string Description { get; }
 
         protected string ClientWorkingDirectory { get; private set; }
+        protected string RawRequestData { get; private set; }
 
         public CommandInfo GetCommandInfo()
         {
@@ -66,6 +67,7 @@ namespace UniCli.Server.Editor.Handlers
             }
 
             ClientWorkingDirectory = commandRequest.cwd ?? "";
+            RawRequestData = commandRequest.data ?? "";
 
             TRequest typedRequest;
             if (typeof(TRequest) == typeof(Unit))

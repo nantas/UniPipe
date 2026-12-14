@@ -32,7 +32,7 @@ told you fell behind.
 |---|---|
 | `compile.started` | a compilation run began |
 | `compile.failed` | one assembly failed, with the error count and the first message |
-| `compile.finished` | the run ended |
+| `compile.finished` | the run ended; `data` JSON contains `errorCount`, `warningCount`, `truncated`, `failedAssemblies[]`, and `errors[]` (up to 50 `{ assembly, file, line, column, message }` entries) |
 | `domain.reloading` | assemblies are about to reload; in-memory state is going away |
 | `domain.reloaded` | the editor is running new code |
 | `playmode.changed` | entering or leaving play mode |

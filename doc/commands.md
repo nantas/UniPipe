@@ -10,7 +10,11 @@
 
 Trigger script compilation and return results with error details
 
-**Parameters:** None
+**Parameters:**
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `includeWarnings` | `bool` | `false` | When `false`, `warningCount` still reports total warnings while `warnings[]` is empty. Set `true` to include full `warnings[]` entries. |
 
 **Response:**
 
@@ -544,21 +548,26 @@ Convert between asset GUID and path
 
 ### AssetDatabase.Import
 
-Reimport an asset or refresh the AssetDatabase
+Reimport an asset, batch of assets, or refresh the AssetDatabase
 
 **Parameters:**
 
-| Field | Type |
-|---|---|
-| `path` | `string` |
-| `forceUpdate` | `bool` |
+| Field | Type | Notes |
+|---|---|---|
+| `path` | `string` | Single asset path. When both `path` and `paths` are omitted/empty, triggers `AssetDatabase.Refresh()`. |
+| `paths` | `string[]` | Batch of `Assets/` or `Packages/` paths imported within `StartAssetEditing`/`StopAssetEditing`. Cannot be empty (`[]`) or combined with non-empty `path`. |
+| `forceUpdate` | `bool` | Pass `ImportAssetOptions.ForceUpdate` when importing. |
 
 **Response:**
 
-| Field | Type |
-|---|---|
-| `path` | `string` |
-| `refreshed` | `bool` |
+| Field | Type | Notes |
+|---|---|---|
+| `path` | `string` | |
+| `paths` | `string[]` | Successfully imported paths in batch mode |
+| `importedCount` | `int` | Count of successfully imported items |
+| `failedCount` | `int` | Count of failed items (any failure returns a failed command envelope with `results` preserved) |
+| `results` | `AssetImportResult[]` | Ordered per-item `{ path, success, error }` results in batch mode |
+| `refreshed` | `bool` | `true` when refresh or at least one import succeeded |
 
 ---
 

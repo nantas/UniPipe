@@ -246,5 +246,84 @@ namespace UniCli.Server.Editor.Tests
             Assert.That(emptyParsed.failedAssemblies, Is.Empty);
             Assert.That(emptyParsed.errors, Is.Empty);
         }
+
+        [Test]
+        public void CompileCycle_PublishedAndPolled_PreservesQuotesBackslashesAndNewlines()
+        {
+            EditorEventSources.ResetCompileCycle();
+            var specialMessage = "CS1002: expected \";\" near C:\\temp\\Foo.cs\nline2";
+            var messages = new[]
+            {
+                new UnityEditor.Compilation.CompilerMessage
+                {
+                    type = UnityEditor.Compilation.CompilerMessageType.Error,
+                    file = "Assets\\Scripts\\Foo.cs",
+                    line = 42,
+                    column = 7,
+                    message = specialMessage
+                }
+            };
+
+            EditorEventSources.RecordAssemblyMessages("Assembly-CSharp", messages, out _, out _);
+            var json = EditorEventSources.SnapshotAndResetCompileCycleJson();
+            EditorEventStream.Publish("compile.finished", "Script compilation finished.", json);
+
+            var polled = EditorEventStream.Since(0, new[] { "compile.finished" }, 0, out _, out _);
+            Assert.That(polled.Length, Is.EqualTo(1));
+
+            var parsed = UnityEngine.JsonUtility.FromJson<CompileFinishedData>(polled[0].data);
+            Assert.That(parsed.errorCount, Is.EqualTo(1));
+            Assert.That(parsed.errors.Length, Is.EqualTo(1));
+            Assert.That(parsed.errors[0].file, Is.EqualTo("Assets\\Scripts\\Foo.cs"));
+            Assert.That(parsed.errors[0].message, Is.EqualTo(specialMessage));
+        }
+
+        [Test]
+        public void AssetImportHandler_HasTopLevelJsonKey_DistinguishesExplicitPathsFromPathValues()
+        {
+            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("", "paths"), Is.False);
+            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{}", "paths"), Is.False);
+            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{\"path\":\"Assets/paths/foo.cs\"}", "paths"), Is.False);
+            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{\"paths\":[]}", "paths"), Is.True);
+            Assert.That(Handlers.AssetImportHandler.HasTopLevelJsonKey("{\"paths\" : [\"Assets/A.cs\"]}", "paths"), Is.True);
+        }
+
+        [Test]
+        public void AssetImportHandler_RejectsExplicitEmptyPaths_AndConflictingPathAndPaths()
+        {
+            var handler = new Handlers.AssetImportHandler();
+
+            var emptyEx = Assert.ThrowsAsync<CommandFailedException>(async () =>
+                await ((Handlers.ICommandHandler)handler).ExecuteAsync(
+                    new UniCli.Protocol.CommandRequest { command = "AssetDatabase.Import", data = "{\"paths\":[]}" },
+                    System.Threading.CancellationToken.None));
+            var emptyData = (Handlers.AssetImportResponse)emptyEx.ResponseData;
+            Assert.That(emptyData.refreshed, Is.False);
+            Assert.That(emptyData.importedCount, Is.Zero);
+
+            var conflictEx = Assert.ThrowsAsync<CommandFailedException>(async () =>
+                await ((Handlers.ICommandHandler)handler).ExecuteAsync(
+                    new UniCli.Protocol.CommandRequest
+                    {
+                        command = "AssetDatabase.Import",
+                        data = "{\"path\":\"Assets/A.cs\",\"paths\":[\"Assets/B.cs\"]}"
+                    },
+                    System.Threading.CancellationToken.None));
+            var conflictData = (Handlers.AssetImportResponse)conflictEx.ResponseData;
+            Assert.That(conflictData.refreshed, Is.False);
+        }
+
+        [Test]
+        public void AssetImportHandler_TryValidateAssetPath_RejectsUnsupportedRootsAndMissingPaths()
+        {
+            Assert.That(Handlers.AssetImportHandler.TryValidateAssetPath("ProjectSettings/TagManager.asset", out _, out var rootErr), Is.False);
+            Assert.That(rootErr, Does.Contain("Unsupported asset path root"));
+
+            Assert.That(Handlers.AssetImportHandler.TryValidateAssetPath("Assets/DoesNotExist_12345.cs", out _, out var missingAssetErr), Is.False);
+            Assert.That(missingAssetErr, Does.Contain("Asset path not found"));
+
+            Assert.That(Handlers.AssetImportHandler.TryValidateAssetPath("Packages/com.missing.pkg/Foo.cs", out _, out var missingPkgErr), Is.False);
+            Assert.That(missingPkgErr, Does.Contain("Package asset path not found"));
+        }
     }
 }
