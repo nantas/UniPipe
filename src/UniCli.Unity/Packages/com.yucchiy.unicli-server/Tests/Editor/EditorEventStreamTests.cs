@@ -357,6 +357,8 @@ namespace UniCli.Server.Editor.Tests
             Assert.That(AssetImportHandler.LogMentionsAssetPath("Failed to import 'Assets/Foo.asset #2.asset': bad", "Assets/Foo.asset"), Is.False);
             Assert.That(AssetImportHandler.LogMentionsAssetPath("Failed to import 'Assets/Foo.asset #2.asset': bad", "Assets/Foo.asset #2.asset"), Is.True);
             Assert.That(AssetImportHandler.LogMentionsAssetPath("Error in Assets/Blue Team/Foo.asset: bad", "Assets/Blue"), Is.False);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Failed to import Assets/Blue(Team A)/Foo.asset: bad", "Assets/Blue"), Is.False);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Assets/Foo.cs(12,3): error CS1001", "Assets/Foo.cs"), Is.True);
         }
 
         [Test]
@@ -404,6 +406,30 @@ namespace UniCli.Server.Editor.Tests
             Assert.That(emptyLogResp.failedCount, Is.EqualTo(2));
             Assert.That(emptyLogResp.refreshed, Is.False);
             Assert.That(emptyLogResp.results[0].error, Does.Contain("(empty error log)"));
+
+            var parenUnquotedResp = AssetImportHandler.ResolveBatchResults(
+                new[] { "Assets/Blue", "Assets/B.asset" },
+                new[] { "Assets/Blue", "Assets/B.asset" },
+                new[] { true, false },
+                new[] { true, true },
+                new AssetImportResult[2],
+                new[] { "Failed to import Assets/Blue(Team A)/Foo.asset: bad" },
+                (_, __) => "");
+            Assert.That(parenUnquotedResp.importedCount, Is.Zero);
+            Assert.That(parenUnquotedResp.failedCount, Is.EqualTo(2));
+            Assert.That(parenUnquotedResp.refreshed, Is.False);
+
+            var parenQuotedResp = AssetImportHandler.ResolveBatchResults(
+                new[] { "Assets/Blue", "Assets/B.asset" },
+                new[] { "Assets/Blue", "Assets/B.asset" },
+                new[] { true, false },
+                new[] { true, true },
+                new AssetImportResult[2],
+                new[] { "Failed to import 'Assets/Blue(Team A)/Foo.asset': bad" },
+                (_, __) => "");
+            Assert.That(parenQuotedResp.importedCount, Is.Zero);
+            Assert.That(parenQuotedResp.failedCount, Is.EqualTo(2));
+            Assert.That(parenQuotedResp.refreshed, Is.False);
         }
 
         [Test]

@@ -384,10 +384,31 @@ namespace UniCli.Server.Editor.Handlers
 
         private static bool IsValidUnquotedTrailingBoundary(string s, int end)
         {
-            if (end == s.Length)
+            if (end == s.Length || s[end] == '\r' || s[end] == '\n')
                 return true;
-            var next = s[end];
-            return next == ':' || next == '(' || next == ')' || next == ',' || next == ']' || next == ';' || next == '\r' || next == '\n';
+
+            if (s[end] == ':')
+                return end + 1 == s.Length || char.IsWhiteSpace(s[end + 1]);
+
+            if (s[end] == '(')
+            {
+                var p = end + 1;
+                var lineDigits = 0;
+                while (p < s.Length && s[p] >= '0' && s[p] <= '9') { p++; lineDigits++; }
+                if (lineDigits == 0 || p >= s.Length || s[p] != ',')
+                    return false;
+                p++;
+
+                var colDigits = 0;
+                while (p < s.Length && s[p] >= '0' && s[p] <= '9') { p++; colDigits++; }
+                if (colDigits == 0 || p >= s.Length || s[p] != ')')
+                    return false;
+                p++;
+
+                return p == s.Length || s[p] == ':' || char.IsWhiteSpace(s[p]);
+            }
+
+            return false;
         }
 
         internal static bool TryValidateAssetPath(string normalizedPath, out bool isFolder, out string error)

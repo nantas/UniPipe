@@ -554,7 +554,7 @@ Reimport an asset, batch of assets, or refresh the AssetDatabase
 
 | Field | Type | Notes |
 |---|---|---|
-| `path` | `string` | Single asset path. When both `path` and `paths` are omitted/empty, triggers `AssetDatabase.Refresh()`. |
+| `path` | `string` | Single asset path. Full `AssetDatabase.Refresh()` runs only when `paths` is omitted and `path` is empty; an explicit `paths: []` returns a validation error. |
 | `paths` | `string[]` | Batch of `Assets/` or `Packages/` paths imported within `StartAssetEditing`/`StopAssetEditing`. Cannot be empty (`[]`) or combined with non-empty `path`. |
 | `forceUpdate` | `bool` | Pass `ImportAssetOptions.ForceUpdate` when importing. |
 
