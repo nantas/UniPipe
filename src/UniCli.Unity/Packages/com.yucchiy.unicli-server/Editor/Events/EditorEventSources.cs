@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
@@ -51,34 +52,119 @@ namespace UniCli.Server.Editor
         }
 
         private const string ReloadPendingKey = "UniCli.EditorEventSources.ReloadPending";
+        internal const int MaxCompileFinishedErrors = 50;
+
+        private static readonly object s_CompileLock = new();
+        private static readonly List<CompileFinishedError> s_CompileErrors = new();
+        private static readonly List<string> s_FailedAssemblies = new();
+        private static int s_TotalErrorCount;
+        private static int s_TotalWarningCount;
 
         private static void OnCompilationStarted(object _)
-            => EditorEventStream.Publish("compile.started", "Script compilation started.");
+        {
+            ResetCompileCycle();
+            EditorEventStream.Publish("compile.started", "Script compilation started.");
+        }
 
         private static void OnCompilationFinished(object _)
-            => EditorEventStream.Publish("compile.finished", "Script compilation finished.");
+        {
+            var dataJson = SnapshotAndResetCompileCycleJson();
+            EditorEventStream.Publish("compile.finished", "Script compilation finished.", dataJson);
+        }
 
         private static void OnAssemblyCompilationFinished(string assemblyPath, CompilerMessage[] messages)
         {
-            var errors = 0;
-            var firstError = "";
-            foreach (var message in messages ?? Array.Empty<CompilerMessage>())
-            {
-                if (message.type != CompilerMessageType.Error) continue;
-                errors++;
-                if (errors == 1) firstError = message.message;
-            }
+            var assembly = System.IO.Path.GetFileNameWithoutExtension(assemblyPath);
+            RecordAssemblyMessages(assembly, messages, out var errors, out var firstError);
 
             if (errors == 0)
                 return;
 
             // Only failures: a client wants to know an assembly did not build, not that the other
             // forty did. The compile.finished event still marks the end of the whole run.
-            var assembly = System.IO.Path.GetFileNameWithoutExtension(assemblyPath);
             EditorEventStream.Publish(
                 "compile.failed",
                 $"{assembly} failed to compile with {errors} error(s).",
                 EditorEventStream.Json(("assembly", assembly), ("errors", errors.ToString()), ("first", firstError)));
+        }
+
+        internal static void ResetCompileCycle()
+        {
+            lock (s_CompileLock)
+            {
+                s_CompileErrors.Clear();
+                s_FailedAssemblies.Clear();
+                s_TotalErrorCount = 0;
+                s_TotalWarningCount = 0;
+            }
+        }
+
+        internal static void RecordAssemblyMessages(
+            string assembly,
+            CompilerMessage[] messages,
+            out int assemblyErrors,
+            out string firstError)
+        {
+            assemblyErrors = 0;
+            firstError = "";
+            var assemblyWarnings = 0;
+
+            lock (s_CompileLock)
+            {
+                foreach (var message in messages ?? Array.Empty<CompilerMessage>())
+                {
+                    if (message.type == CompilerMessageType.Error)
+                    {
+                        assemblyErrors++;
+                        s_TotalErrorCount++;
+                        if (assemblyErrors == 1)
+                            firstError = message.message ?? "";
+
+                        if (s_CompileErrors.Count < MaxCompileFinishedErrors)
+                        {
+                            s_CompileErrors.Add(new CompileFinishedError
+                            {
+                                assembly = assembly ?? "",
+                                file = message.file ?? "",
+                                line = message.line,
+                                column = message.column,
+                                message = message.message ?? ""
+                            });
+                        }
+                    }
+                    else if (message.type == CompilerMessageType.Warning)
+                    {
+                        assemblyWarnings++;
+                        s_TotalWarningCount++;
+                    }
+                }
+
+                if (assemblyErrors > 0 && !string.IsNullOrEmpty(assembly) && !s_FailedAssemblies.Contains(assembly))
+                    s_FailedAssemblies.Add(assembly);
+            }
+        }
+
+        internal static string SnapshotAndResetCompileCycleJson()
+        {
+            CompileFinishedData payload;
+            lock (s_CompileLock)
+            {
+                payload = new CompileFinishedData
+                {
+                    errorCount = s_TotalErrorCount,
+                    warningCount = s_TotalWarningCount,
+                    truncated = s_TotalErrorCount > MaxCompileFinishedErrors,
+                    failedAssemblies = s_FailedAssemblies.ToArray(),
+                    errors = s_CompileErrors.ToArray()
+                };
+
+                s_CompileErrors.Clear();
+                s_FailedAssemblies.Clear();
+                s_TotalErrorCount = 0;
+                s_TotalWarningCount = 0;
+            }
+
+            return JsonUtility.ToJson(payload);
         }
 
         private static void OnBeforeAssemblyReload()
@@ -102,5 +188,25 @@ namespace UniCli.Server.Editor
             EditorEventStream.Publish("log.error", condition ?? "",
                 EditorEventStream.Json(("type", type.ToString())));
         }
+    }
+
+    [Serializable]
+    internal sealed class CompileFinishedError
+    {
+        public string assembly;
+        public string file;
+        public int line;
+        public int column;
+        public string message;
+    }
+
+    [Serializable]
+    internal sealed class CompileFinishedData
+    {
+        public int errorCount;
+        public int warningCount;
+        public bool truncated;
+        public string[] failedAssemblies;
+        public CompileFinishedError[] errors;
     }
 }

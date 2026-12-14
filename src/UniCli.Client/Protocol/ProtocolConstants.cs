@@ -7,7 +7,7 @@ namespace UniCli.Protocol
         public static readonly byte[] MagicBytes = { 0x55, 0x43, 0x4C, 0x49 }; // "UCLI"
         public const ushort ProtocolVersion = 1;
         public const int HandshakeSize = 6; // 4 (magic) + 2 (version)
-        public const int MaxMessageSize = 1024 * 1024; // 1 MB
+        public const int MaxMessageSize = 16 * 1024 * 1024; // 16 MB
 
         public static bool ValidateMagicBytes(byte[] buffer)
         {

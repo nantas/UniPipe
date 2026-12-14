@@ -70,9 +70,9 @@ namespace UniCli.Server.Editor.Tests
         }
 
         [Test]
-        public void MaxMessageSize_IsOneMB()
+        public void MaxMessageSize_IsSixteenMB()
         {
-            Assert.AreEqual(1024 * 1024, ProtocolConstants.MaxMessageSize);
+            Assert.AreEqual(16 * 1024 * 1024, ProtocolConstants.MaxMessageSize);
         }
     }
 }

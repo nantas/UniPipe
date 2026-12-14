@@ -9,7 +9,7 @@ using UnityEditor.Compilation;
 namespace UniCli.Server.Editor.Handlers
 {
     [CommandPrecondition(EditorState = GuardCondition.NotPlaying)]
-    public sealed class CompileHandler : CommandHandler<Unit, CompileResponse>
+    public sealed class CompileHandler : CommandHandler<CompileRequest, CompileResponse>
     {
         public override string CommandName => "Compile";
         public override string Description => "Trigger script compilation and return results with error details";
@@ -40,7 +40,7 @@ namespace UniCli.Server.Editor.Handlers
             }
         }
 
-        protected override async ValueTask<CompileResponse> ExecuteAsync(Unit request, CancellationToken cancellationToken)
+        protected override async ValueTask<CompileResponse> ExecuteAsync(CompileRequest request, CancellationToken cancellationToken)
         {
             var errors = new List<CompileIssue>();
             var warnings = new List<CompileIssue>();
@@ -93,7 +93,7 @@ namespace UniCli.Server.Editor.Handlers
                 errorCount = errors.Count,
                 warningCount = warnings.Count,
                 errors = errors.ToArray(),
-                warnings = warnings.ToArray()
+                warnings = request.includeWarnings ? warnings.ToArray() : Array.Empty<CompileIssue>()
             };
 
             if (errors.Count > 0)
@@ -101,6 +101,12 @@ namespace UniCli.Server.Editor.Handlers
 
             return response;
         }
+    }
+
+    [Serializable]
+    public class CompileRequest
+    {
+        public bool includeWarnings = false;
     }
 
     [Serializable]

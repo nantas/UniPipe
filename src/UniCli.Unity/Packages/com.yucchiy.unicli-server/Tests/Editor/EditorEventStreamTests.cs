@@ -191,5 +191,60 @@ namespace UniCli.Server.Editor.Tests
             Assert.That(EditorEventStream.Since(0, null, 0, out _, out _)[0].timestamp,
                 Is.GreaterThan(0), "a client needs to know how stale an event is");
         }
+
+        [Test]
+        public void CompileCycle_ProducesStructuredFinishedData_AndCapsErrorsAtFifty()
+        {
+            EditorEventSources.ResetCompileCycle();
+
+            var messages = new UnityEditor.Compilation.CompilerMessage[55];
+            for (var i = 0; i < 53; i++)
+            {
+                messages[i] = new UnityEditor.Compilation.CompilerMessage
+                {
+                    type = UnityEditor.Compilation.CompilerMessageType.Error,
+                    file = $"Assets/Script{i}.cs",
+                    line = i + 1,
+                    column = 3,
+                    message = $"CS000{i}: error"
+                };
+            }
+            for (var i = 53; i < 55; i++)
+            {
+                messages[i] = new UnityEditor.Compilation.CompilerMessage
+                {
+                    type = UnityEditor.Compilation.CompilerMessageType.Warning,
+                    file = $"Assets/Warn{i}.cs",
+                    line = 1,
+                    column = 1,
+                    message = "CS0168: warning"
+                };
+            }
+
+            EditorEventSources.RecordAssemblyMessages("Assembly-CSharp", messages, out var errCount, out var firstErr);
+            Assert.That(errCount, Is.EqualTo(53));
+            Assert.That(firstErr, Is.EqualTo("CS0000: error"));
+
+            var json = EditorEventSources.SnapshotAndResetCompileCycleJson();
+            var parsed = UnityEngine.JsonUtility.FromJson<CompileFinishedData>(json);
+
+            Assert.That(parsed.errorCount, Is.EqualTo(53));
+            Assert.That(parsed.warningCount, Is.EqualTo(2));
+            Assert.That(parsed.truncated, Is.True);
+            Assert.That(parsed.failedAssemblies, Is.EqualTo(new[] { "Assembly-CSharp" }));
+            Assert.That(parsed.errors.Length, Is.EqualTo(EditorEventSources.MaxCompileFinishedErrors));
+            Assert.That(parsed.errors[0].assembly, Is.EqualTo("Assembly-CSharp"));
+            Assert.That(parsed.errors[0].file, Is.EqualTo("Assets/Script0.cs"));
+            Assert.That(parsed.errors[0].line, Is.EqualTo(1));
+            Assert.That(parsed.errors[0].column, Is.EqualTo(3));
+
+            var emptyJson = EditorEventSources.SnapshotAndResetCompileCycleJson();
+            var emptyParsed = UnityEngine.JsonUtility.FromJson<CompileFinishedData>(emptyJson);
+            Assert.That(emptyParsed.errorCount, Is.Zero);
+            Assert.That(emptyParsed.warningCount, Is.Zero);
+            Assert.That(emptyParsed.truncated, Is.False);
+            Assert.That(emptyParsed.failedAssemblies, Is.Empty);
+            Assert.That(emptyParsed.errors, Is.Empty);
+        }
     }
 }
