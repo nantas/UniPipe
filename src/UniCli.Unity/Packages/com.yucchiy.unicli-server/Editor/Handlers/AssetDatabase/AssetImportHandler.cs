@@ -97,7 +97,7 @@ namespace UniCli.Server.Editor.Handlers
             void OnLogMessage(string condition, string stackTrace, LogType type)
             {
                 if (type == LogType.Error || type == LogType.Exception)
-                    loggedErrors.Add(condition ?? "");
+                    loggedErrors.Add(string.IsNullOrWhiteSpace(condition) ? "(empty error log)" : condition);
             }
 
             Application.logMessageReceived += OnLogMessage;
@@ -262,9 +262,11 @@ namespace UniCli.Server.Editor.Handlers
             string unattributedError = null;
             for (var e = 0; e < loggedErrors.Count; e++)
             {
-                if (!attributedLogIndices.Contains(e) && !string.IsNullOrEmpty(loggedErrors[e]))
+                if (!attributedLogIndices.Contains(e))
                 {
-                    unattributedError = loggedErrors[e];
+                    unattributedError = string.IsNullOrWhiteSpace(loggedErrors[e])
+                        ? "(empty error log)"
+                        : loggedErrors[e];
                     break;
                 }
             }
@@ -319,20 +321,42 @@ namespace UniCli.Server.Editor.Handlers
                 return false;
 
             var normalizedLog = logMessage.Replace('\\', '/');
-            var searchFrom = 0;
+            var quotedRanges = new List<(int start, int end)>();
 
+            var i = 0;
+            while (i < normalizedLog.Length)
+            {
+                var q = normalizedLog[i];
+                if (q == '\'' || q == '"')
+                {
+                    var close = normalizedLog.IndexOf(q, i + 1);
+                    if (close > i)
+                    {
+                        quotedRanges.Add((i, close));
+                        var inner = normalizedLog.Substring(i + 1, close - i - 1);
+                        if (string.Equals(inner, normalizedPath, StringComparison.OrdinalIgnoreCase))
+                            return true;
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                i++;
+            }
+
+            var searchFrom = 0;
             while (searchFrom <= normalizedLog.Length - normalizedPath.Length)
             {
                 var idx = normalizedLog.IndexOf(normalizedPath, searchFrom, StringComparison.OrdinalIgnoreCase);
                 if (idx < 0)
                     return false;
 
-                var leadingOk = idx == 0 || !IsAssetPathChar(normalizedLog[idx - 1]);
                 var end = idx + normalizedPath.Length;
-                var trailingOk = end == normalizedLog.Length || !IsAssetPathChar(normalizedLog[end]);
-
-                if (leadingOk && trailingOk)
+                if (!IsInsideAnyRange(idx, end, quotedRanges)
+                    && IsValidUnquotedLeadingBoundary(normalizedLog, idx)
+                    && IsValidUnquotedTrailingBoundary(normalizedLog, end))
+                {
                     return true;
+                }
 
                 searchFrom = idx + 1;
             }
@@ -340,8 +364,31 @@ namespace UniCli.Server.Editor.Handlers
             return false;
         }
 
-        private static bool IsAssetPathChar(char c)
-            => char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == '/' || c == '\\';
+        private static bool IsInsideAnyRange(int start, int end, List<(int start, int end)> ranges)
+        {
+            for (var i = 0; i < ranges.Count; i++)
+            {
+                if (start >= ranges[i].start && end <= ranges[i].end + 1)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsValidUnquotedLeadingBoundary(string s, int idx)
+        {
+            if (idx == 0)
+                return true;
+            var prev = s[idx - 1];
+            return char.IsWhiteSpace(prev) || prev == ':' || prev == '(' || prev == '[' || prev == ',' || prev == ';';
+        }
+
+        private static bool IsValidUnquotedTrailingBoundary(string s, int end)
+        {
+            if (end == s.Length)
+                return true;
+            var next = s[end];
+            return next == ':' || next == '(' || next == ')' || next == ',' || next == ']' || next == ';' || next == '\r' || next == '\n';
+        }
 
         internal static bool TryValidateAssetPath(string normalizedPath, out bool isFolder, out string error)
         {
@@ -351,6 +398,15 @@ namespace UniCli.Server.Editor.Handlers
             {
                 error = "Path is empty";
                 return false;
+            }
+
+            for (var c = 0; c < normalizedPath.Length; c++)
+            {
+                if (char.IsControl(normalizedPath[c]))
+                {
+                    error = $"Path contains invalid control character: {normalizedPath}";
+                    return false;
+                }
             }
 
             var segments = normalizedPath.Split('/');
@@ -454,10 +510,17 @@ namespace UniCli.Server.Editor.Handlers
 
         private static bool IsPathWithinRoot(string candidatePath, string rootPath)
         {
-            var fullRoot = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var fullCandidate = Path.GetFullPath(candidatePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            return fullCandidate.Equals(fullRoot, StringComparison.Ordinal)
-                || fullCandidate.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+            try
+            {
+                var fullRoot = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var fullCandidate = Path.GetFullPath(candidatePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return fullCandidate.Equals(fullRoot, StringComparison.Ordinal)
+                    || fullCandidate.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private static string VerifyAssetInDatabase(string normalizedPath, bool isFolder)

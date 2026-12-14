@@ -342,15 +342,68 @@ namespace UniCli.Server.Editor.Tests
 
             Assert.That(AssetImportHandler.TryValidateAssetPath("Packages/com.missing.pkg/Foo.cs", out _, out var missingPkgErr), Is.False);
             Assert.That(missingPkgErr, Does.Contain("Package asset path not found"));
+
+            Assert.That(AssetImportHandler.TryValidateAssetPath("Assets/Bad\0Name.cs", out _, out var nulErr), Is.False);
+            Assert.That(nulErr, Does.Contain("control character"));
         }
 
         [Test]
-        public void AssetImportHandler_LogMentionsAssetPath_RespectsPathBoundaries()
+        public void AssetImportHandler_LogMentionsAssetPath_RespectsQuotesAndStrictBoundaries()
         {
             Assert.That(AssetImportHandler.LogMentionsAssetPath("Failed to import 'Assets/Foo.asset': bad", "Assets/Foo.asset"), Is.True);
             Assert.That(AssetImportHandler.LogMentionsAssetPath("Assets/Foo.asset: error CS1001", "Assets/Foo.asset"), Is.True);
             Assert.That(AssetImportHandler.LogMentionsAssetPath("Assets/Foo.asset.backup: bad", "Assets/Foo.asset"), Is.False);
             Assert.That(AssetImportHandler.LogMentionsAssetPath("OtherAssets/Foo.asset: bad", "Assets/Foo.asset"), Is.False);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Failed to import 'Assets/Foo.asset #2.asset': bad", "Assets/Foo.asset"), Is.False);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Failed to import 'Assets/Foo.asset #2.asset': bad", "Assets/Foo.asset #2.asset"), Is.True);
+            Assert.That(AssetImportHandler.LogMentionsAssetPath("Error in Assets/Blue Team/Foo.asset: bad", "Assets/Blue"), Is.False);
+        }
+
+        [Test]
+        public void AssetImportHandler_ResolveBatchResults_AttributesQuotedSpacePathOnlyToExactItem()
+        {
+            var rawPaths = new[] { "Assets/Foo.asset", "Assets/Foo.asset #2.asset" };
+            var normalized = new[] { "Assets/Foo.asset", "Assets/Foo.asset #2.asset" };
+            var isFolder = new[] { false, false };
+            var queued = new[] { true, true };
+            var preResults = new AssetImportResult[2];
+            var loggedErrors = new[] { "Failed to import 'Assets/Foo.asset #2.asset': bad" };
+
+            var response = AssetImportHandler.ResolveBatchResults(
+                rawPaths, normalized, isFolder, queued, preResults, loggedErrors, (_, __) => "");
+
+            Assert.That(response.importedCount, Is.EqualTo(1));
+            Assert.That(response.failedCount, Is.EqualTo(1));
+            Assert.That(response.refreshed, Is.True);
+            Assert.That(response.results[0].success, Is.True);
+            Assert.That(response.results[1].success, Is.False);
+        }
+
+        [Test]
+        public void AssetImportHandler_ResolveBatchResults_FailsClosedOnUnqueuedSpaceSubpathAndEmptyErrorLog()
+        {
+            var rawPaths = new[] { "Assets/Blue", "Assets/Other.asset" };
+            var normalized = new[] { "Assets/Blue", "Assets/Other.asset" };
+            var isFolder = new[] { true, false };
+            var queued = new[] { true, true };
+            var preResults = new AssetImportResult[2];
+
+            var spaceSubpathResp = AssetImportHandler.ResolveBatchResults(
+                rawPaths, normalized, isFolder, queued, preResults,
+                new[] { "Failed to import Assets/Blue Team/Foo.asset: bad" },
+                (_, __) => "");
+            Assert.That(spaceSubpathResp.importedCount, Is.Zero);
+            Assert.That(spaceSubpathResp.failedCount, Is.EqualTo(2));
+            Assert.That(spaceSubpathResp.refreshed, Is.False);
+
+            var emptyLogResp = AssetImportHandler.ResolveBatchResults(
+                rawPaths, normalized, isFolder, queued, preResults,
+                new[] { "" },
+                (_, __) => "");
+            Assert.That(emptyLogResp.importedCount, Is.Zero);
+            Assert.That(emptyLogResp.failedCount, Is.EqualTo(2));
+            Assert.That(emptyLogResp.refreshed, Is.False);
+            Assert.That(emptyLogResp.results[0].error, Does.Contain("(empty error log)"));
         }
 
         [Test]
